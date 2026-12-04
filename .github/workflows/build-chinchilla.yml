@@ -22,11 +22,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
-
+          
       - name: Build firmware and browser flasher bundle
         shell: bash
         run: |
           set -euo pipefail
+
+          source /opt/esp/idf/export.sh
 
           printf '%s\n' 'CONFIG_LV_USE_FREETYPE=y' > firmware/sdkconfig
 
@@ -34,12 +36,11 @@ jobs:
           cat firmware/sdkconfig
 
           echo "===== COMPONENT MANAGER VERSION ====="
-          python -c "import importlib.metadata; print(importlib.metadata.version('idf-component-manager'))"
+          python -m pip show idf-component-manager || true
 
           echo "===== LVGL DEPENDENCY ====="
           grep -n -A 8 -B 2 'lvgl/lvgl' firmware/main/idf_component.yml
 
-          source /opt/esp/idf/export.sh
           idf.py --version
           bash tools/release.sh
           test -s docs/firmware/firmware.js
