@@ -8,7 +8,7 @@
 #define CHECK(c, msg) do { if (!(c)) { fprintf(stderr, "FAIL: %s\n", msg); exit(1); } } while (0)
 
 #define S 466
-static uint16_t a[S * S], b[S * S];
+static uint16_t a[S * S], b[S * S], base[S * S];
 
 static face_t eye(float lid, float smile, float wob_t)
 {
@@ -38,10 +38,29 @@ int main(void)
         for (int y = r.y1; y <= r.y2; y++) CHECK(!a[y * S + r.x1] && !a[y * S + r.x2], "eye touches its box: clipped");
     }
 
+
+    /* The chinchilla's ears and whiskers animate without leaving trails on the face buffer. */
+    face_t chin = eye(0, 0, 0);
+    chin.chinchilla = 1;
+    chin.whisker_t = 0.45f;
+    chin.ear_drop = 0;
+    memset(a, 0, sizeof a);
+    face_draw(&chin, a, S, S);
+    memcpy(base, a, sizeof base);
+    chin.ear_drop = 1.0f;
+    chin.whisker_t = 1.2f;
+    face_draw(&chin, a, S, S);
+    CHECK(memcmp(a, base, sizeof a) != 0, "chinchilla ears/whiskers did not animate");
+    chin.ear_drop = 0;
+    chin.whisker_t = 0.45f;
+    face_draw(&chin, a, S, S);
+    CHECK(!memcmp(a, base, sizeof a), "chinchilla animation left trails");
+
     /* drawn in the panel's byte order it is the same picture, every pixel byte-swapped: the blends, the blush, tears,
        veins and the heart included (they read back what is under them) */
     for (int k = 0; k < 2; k++) {
         face_t p = eye(0.2f, 0.1f, 1.3f), q;
+        p.chinchilla = 1, p.ear_drop = 0.65f, p.whisker_t = 1.3f;
         p.shading = (float)k, p.blush = 0.6f, p.blush_color = 0xFBD4, p.vein_color = 0xD9A7, p.water_color = 0xAEDF, p.heart_color = 0xFA2F;
         p.eye[0].glint = 1, p.eye[0].wet = k, p.eye[0].veins = k, p.eye[0].heart = 1 - k;
         q = p, q.swapped = 1;
