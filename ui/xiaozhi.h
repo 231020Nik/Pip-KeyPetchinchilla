@@ -33,6 +33,7 @@ bool xiaozhi_is_listening(void);
 bool xiaozhi_has_audio(void);
 bool xiaozhi_audio_pop(int16_t *out, int samples);
 void xiaozhi_mic_feed(const int16_t *samples, int count);
+void xiaozhi_start(void);
 void xiaozhi_toggle_listening(void);
 
 #ifdef __cplusplus
