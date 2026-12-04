@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v5.5
+
     steps:
       - name: Check out source and LVGL
         uses: actions/checkout@v4
@@ -30,6 +31,16 @@ jobs:
           bash tools/release.sh
           test -s docs/firmware/firmware.js
           echo "Bundle size: $(du -h docs/firmware/firmware.js | cut -f1)"
+
+      - name: Show CMake error logs
+        if: failure()
+        shell: bash
+        run: |
+          echo "===== ESP-IDF STDERR ====="
+          find firmware/build-release/log -type f -name 'idf_py_stderr_output_*' -exec tail -n 250 {} \; || true
+
+          echo "===== ESP-IDF STDOUT ====="
+          find firmware/build-release/log -type f -name 'idf_py_stdout_output_*' -exec tail -n 250 {} \; || true
 
       - name: Upload firmware bundle
         uses: actions/upload-artifact@v4
