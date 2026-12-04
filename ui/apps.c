@@ -9,6 +9,7 @@
 #include "shell.h"
 #include "theme.h"
 #include "voice.h"
+#include "xiaozhi.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -2270,6 +2271,78 @@ static void dc_open(lv_obj_t *scr)
     dc.timer = lv_timer_create(dc_step, 16, NULL);
 }
 
+
+/* ================= XiaoZhi voice assistant ================= */
+
+static struct {
+    lv_obj_t *status, *code, *hint, *transcript;
+    lv_timer_t *timer;
+} ai_ui;
+
+static void ai_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    xiaozhi_info_t info;
+    xiaozhi_get_info(&info);
+    if (ai_ui.status) lv_label_set_text(ai_ui.status, info.status);
+    if (ai_ui.code) {
+        const char *code = info.code[0] ? info.code : (info.connected ? "ГОТОВ" : "···");
+        lv_label_set_text(ai_ui.code, code);
+    }
+    if (ai_ui.hint) {
+        const char *hint = info.hint[0] ? info.hint :
+            (info.state == XIAOZHI_STATE_ACTIVATION
+                ? "Открой xiaozhi.me на телефоне и введи код."
+                : "Подключение к официальному сервису XiaoZhi.");
+        lv_label_set_text(ai_ui.hint, hint);
+    }
+    if (ai_ui.transcript) {
+        const char *line = info.transcript[0] ? info.transcript : "Твои и ответы XiaoZhi появятся здесь";
+        lv_label_set_text(ai_ui.transcript, line);
+    }
+}
+
+static void ai_touch_action(lv_event_t *event)
+{
+    (void)event;
+    xiaozhi_toggle_listening();
+    ai_refresh(NULL);
+}
+
+static void ai_open(lv_obj_t *scr)
+{
+    th_header(scr, "пип-01 // xiaozhi", 48);
+    ai_ui.status = th_text_at(scr, th->body, th->text, "Подключаюсь…", -1, 106);
+    ai_ui.code = th_text_at(scr, th->big ? th->big : th->digits, th->accent, "···", -1, 174);
+    ai_ui.hint = th_text_at(scr, th->small, th->dim, "", -1, 250);
+    lv_obj_set_width(ai_ui.hint, SCR - 56);
+    lv_label_set_long_mode(ai_ui.hint, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(ai_ui.hint, LV_TEXT_ALIGN_CENTER, 0);
+    ai_ui.transcript = th_text_at(scr, th->small, th->text, "", -1, 310);
+    lv_obj_set_width(ai_ui.transcript, SCR - 64);
+    lv_label_set_long_mode(ai_ui.transcript, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(ai_ui.transcript, LV_TEXT_ALIGN_CENTER, 0);
+    th_button_at(scr, 148, 356, 170, "СТАРТ / СТОП", true, ai_touch_action);
+    th_footer(scr, "верхняя кнопка — разговор  |  нижняя — назад", 420);
+    ai_refresh(NULL);
+    ai_ui.timer = lv_timer_create(ai_refresh, 500, NULL);
+}
+
+static void ai_close(void)
+{
+    if (ai_ui.timer) lv_timer_delete(ai_ui.timer);
+    memset(&ai_ui, 0, sizeof(ai_ui));
+}
+
+static bool ai_button(int id)
+{
+    if (id == PIP_BTN_PWR) {
+        xiaozhi_toggle_listening();
+        return true;
+    }
+    return false;
+}
+
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
 const app_t apps[] = {
@@ -2292,6 +2365,7 @@ const app_t apps[] = {
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
+    {.id = "ai", .name = "ИИ", .icon = ICON_BT, .color = 0x8E44AD, .open = ai_open, .close = ai_close, .button = ai_button, .awake = true},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
      .button_up = phone_remote_button_up, .imu = phone_remote_imu, .gyro = phone_remote_gyro, .awake = true},
