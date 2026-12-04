@@ -26,6 +26,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          printf '%s\n' '# CONFIG_LV_USE_FREETYPE is not set' > firmware/sdkconfig
           source /opt/esp/idf/export.sh
           idf.py --version
           bash tools/release.sh
