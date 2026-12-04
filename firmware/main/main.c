@@ -474,7 +474,10 @@ static void mic_task(void *arg)
             }
         }
         if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {\n            mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);\n            xiaozhi_mic_feed(buf, AUDIO_RATE / 50);\n        }
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {
+            mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+            xiaozhi_mic_feed(buf, AUDIO_RATE / 50);
+        }
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
