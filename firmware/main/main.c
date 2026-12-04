@@ -851,5 +851,5 @@ void app_main(void)
     xTaskCreate(audio_task, "audio", 4096, NULL, 6, NULL);
     ble_start();
     debug_start();
-    xiaozhi_start(); /* Wi-Fi settings for the Xiaozhi voice service */
+    /* XiaoZhi Wi-Fi is started lazily when the AI app is opened. */
 }
