@@ -4,6 +4,9 @@
 #pragma once
 #include <stdint.h>
 
+#define FACE_DRAWN_PARTS 7 /* eyes, cheeks, two ears and whiskers */
+#define FACE_DRAWN_COUNT 8 /* plus a one-frame full-skin redraw marker */
+
 typedef struct {
     float x, y;              /* center on screen, px */
     float w, h, depth;       /* ellipsoid size, px */
@@ -32,7 +35,11 @@ typedef struct {
     float blush;                 /* pink cheeks under the eyes, 0..1 */
     uint16_t blush_color, vein_color, water_color;
     uint8_t swapped;             /* buf holds byte-swapped RGB565 (the panel's order); colours above stay plain */
-    face_rect_t drawn[4];        /* render state: boxes painted last frame (eyes, cheeks) */
+    uint8_t chinchilla;          /* draw the chinchilla character behind the animated eyes */
+    uint8_t skin_ready;          /* this particular draw buffer already contains the static fur */
+    float ear_drop;              /* 0..1: ears relax outward/downward while being petted */
+    float whisker_t;             /* seconds: phase clock for the whisker animation */
+    face_rect_t drawn[FACE_DRAWN_COUNT]; /* eyes, cheeks, animated skin patches, and one-frame base invalidation */
 } face_t;
 
 /* Clears last frame's eyes and paints the new ones into a w*h RGB565 buffer on black.
