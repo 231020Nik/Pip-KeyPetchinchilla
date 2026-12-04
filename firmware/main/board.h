@@ -19,3 +19,13 @@ void debug_line(char *line);              /* a command line from the BLE debug l
 bool ble_debug_on(void);
 void ble_debug_send(const char *s, int n); /* to the BLE debug page */
  /* the USB debug link: status out, commands in (tools/pipdebug.py) */
+
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+void xiaozhi_start(void);
+bool xiaozhi_wifi_is_connected(void);
+#ifdef __cplusplus
+}
+#endif
