@@ -11,6 +11,7 @@
 #include <arpa/inet.h>
 #include <cJSON.h>
 #include <esp_app_desc.h>
+#include <esp_chip_info.h>
 #include <esp_crt_bundle.h>
 #include <esp_err.h>
 #include <esp_flash.h>
@@ -567,7 +568,6 @@ static void enqueue_speaker_pcm(const int16_t *pcm, int samples)
 static void decode_audio_payload(const uint8_t *payload, size_t length)
 {
     if (!payload || !length || !opus_decoder) return;
-    int16_t *decoded = decoder_pcm_scratch;
     esp_audio_dec_in_raw_t raw = {
         .buffer = const_cast<uint8_t *>(payload),
         .len = (uint32_t)length,
