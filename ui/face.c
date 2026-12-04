@@ -544,11 +544,12 @@ static void chin_ellipse(uint16_t *buf, int w, int y0, int y1,
                          float cx, float cy, float rx, float ry, uint16_t color,
                          int x0, int x1)
 {
+    const float inv_rx = 1.0f / rx, inv_ry = 1.0f / ry;
     int xa = maxi(x0, maxi(0, (int)(cx - rx - 1)));
     int xb = mini(x1, (int)(cx + rx + 1));
     for (int y = maxi(y0, (int)(cy - ry - 1)); y <= mini(y1 - 1, (int)(cy + ry + 1)); y++)
         for (int x = xa; x <= xb; x++) {
-            float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+            float dx = (x + 0.5f - cx) * inv_rx, dy = (y + 0.5f - cy) * inv_ry;
             float d = (sqrt_fast(dx * dx + dy * dy) - 1.0f) * mn(rx, ry);
             chin_px(buf, w, x, y, color, clamp01(0.5f - d), x0, x1);
         }
@@ -560,6 +561,7 @@ static void chin_ellipse_rot(uint16_t *buf, int w, int y0, int y1,
                              uint16_t color, int x0, int x1)
 {
     float c = cosf(angle), sn = sinf(angle);
+    const float inv_rx = 1.0f / rx, inv_ry = 1.0f / ry;
     float ex = sqrt_fast(rx * rx * c * c + ry * ry * sn * sn);
     float ey = sqrt_fast(rx * rx * sn * sn + ry * ry * c * c);
     int xa = maxi(x0, maxi(0, (int)(cx - ex - 1)));
@@ -568,7 +570,7 @@ static void chin_ellipse_rot(uint16_t *buf, int w, int y0, int y1,
         for (int x = xa; x <= xb; x++) {
             float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
             float lx = c * dx + sn * dy, ly = -sn * dx + c * dy;
-            float nx = lx / rx, ny = ly / ry;
+            float nx = lx * inv_rx, ny = ly * inv_ry;
             float d = (sqrt_fast(nx * nx + ny * ny) - 1.0f) * mn(rx, ry);
             chin_px(buf, w, x, y, color, clamp01(0.5f - d), x0, x1);
         }
@@ -579,12 +581,13 @@ static void chin_line(uint16_t *buf, int w, int y0, int y1,
                       uint16_t color, int clip0, int clip1)
 {
     float dx = x1 - x0, dy = yy1 - yy0, len = dx * dx + dy * dy;
+    const float inv_len = len > 0 ? 1.0f / len : 0.0f;
     int xa = maxi(clip0, maxi(0, (int)mn(x0, x1) - (int)width - 1));
     int xb = mini(clip1, (int)mx(x0, x1) + (int)width + 1);
     for (int y = maxi(y0, (int)mn(yy0, yy1) - (int)width - 1);
          y <= mini(y1 - 1, (int)mx(yy0, yy1) + (int)width + 1); y++)
         for (int x = xa; x <= xb; x++) {
-            float t = len > 0 ? clamp01(((x + 0.5f - x0) * dx + (y + 0.5f - yy0) * dy) / len) : 0;
+            float t = len > 0 ? clamp01(((x + 0.5f - x0) * dx + (y + 0.5f - yy0) * dy) * inv_len) : 0;
             float ex = x + 0.5f - (x0 + t * dx), ey = y + 0.5f - (yy0 + t * dy);
             chin_px(buf, w, x, y, color, clamp01(width + 0.5f - sqrt_fast(ex * ex + ey * ey)), clip0, clip1);
         }
