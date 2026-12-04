@@ -17,6 +17,7 @@
 #include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <esp_mac.h>
 #include <esp_opus_dec.h>
 #include <esp_opus_enc.h>
@@ -78,6 +79,7 @@ static uint8_t ws_rx_opcode = 0;
 static int16_t mic_accumulator[OPUS_SAMPLES];
 static MicFrame mic_queue_scratch;
 static MicFrame mic_tx_scratch;
+static MicFrame mic_stale_scratch;
 static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
 static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
 static int mic_accumulator_count = 0;
@@ -168,8 +170,7 @@ extern "C" void xiaozhi_mic_feed(const int16_t *samples, int count)
         if (mic_accumulator_count == OPUS_SAMPLES) {
             memcpy(mic_queue_scratch.samples, mic_accumulator, sizeof(mic_queue_scratch.samples));
             if (xQueueSend(mic_queue, &mic_queue_scratch, 0) != pdTRUE) {
-                MicFrame stale;
-                (void)xQueueReceive(mic_queue, &stale, 0);
+                (void)xQueueReceive(mic_queue, &mic_stale_scratch, 0);
                 (void)xQueueSend(mic_queue, &mic_queue_scratch, 0);
             }
             mic_accumulator_count = 0;
@@ -733,7 +734,7 @@ static void audio_tx_task(void *arg)
         .bits_per_sample = ESP_AUDIO_BIT16,
         .bitrate = ESP_OPUS_BITRATE_AUTO,
         .frame_duration = ESP_OPUS_ENC_FRAME_DURATION_60_MS,
-        .application_mode = ESP_OPUS_ENC_APPLICATION_VOIP,
+        .application_mode = ESP_OPUS_ENC_APPLICATION_AUDIO,
         .complexity = 0,
         .enable_fec = false,
         .enable_dtx = false,
@@ -830,6 +831,7 @@ static bool connect_websocket(const std::string &url, const std::string &token)
     config.network_timeout_ms = 15000;
     config.pingpong_timeout_sec = 30;
     config.disable_auto_reconnect = false;
+    config.enable_close_reconnect = true;
     config.task_stack = 4096;
 
     esp_websocket_client_handle_t client = esp_websocket_client_init(&config);
