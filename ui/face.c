@@ -617,17 +617,23 @@ static void chin_whisker(uint16_t *buf, int w, int y0, int y1,
 }
 
 static void chinchilla_rows(const face_t *f, uint16_t *buf, int w, int y0, int y1,
-                            int x0, int x1)
+                            int x0, int x1, int part)
 {
     const uint16_t fur = 0x9CB3, fur_light = 0xC638, fur_shadow = 0x630C;
     const uint16_t white = 0xFFFF, whisker = 0x7BEF, dark = 0x2104;
-    chin_ear(buf, w, y0, y1, false, f->ear_drop, x0, x1);
-    chin_ear(buf, w, y0, y1, true, f->ear_drop, x0, x1);
+    /* part 0 restores the ear patches; part 1 restores the muzzle patch.
+       A negative part paints the complete skin for the initial frame / eye patches. */
+    if (part != 1) {
+        chin_ear(buf, w, y0, y1, false, f->ear_drop, x0, x1);
+        chin_ear(buf, w, y0, y1, true, f->ear_drop, x0, x1);
+    }
 
-    /* Soft grey head with a darker edge and lighter forehead. */
+    /* The head is underneath every animated patch and must be restored after clearing it. */
     chin_ellipse(buf, w, y0, y1, 233, 251, 174, 181, fur_shadow, x0, x1);
     chin_ellipse(buf, w, y0, y1, 233, 247, 168, 176, fur, x0, x1);
     chin_ellipse(buf, w, y0, y1, 233, 226, 151, 143, fur_light, x0, x1);
+
+    if (part == 0) return;
 
     /* A few soft tapered cheek tufts make the silhouette look fluffy. */
     chin_line(buf, w, y0, y1, 91, 326, 72, 317, 2.2f, fur_light, x0, x1);
@@ -687,12 +693,15 @@ FACE_HOT static void frame_rows(void *ctx, int y0, int y1)
     if (fr->f->chinchilla) {
         PS
         if (fr->skin_first) {
-            chinchilla_rows(fr->f, fr->buf, fr->w, y0, y1, 0, fr->w - 1);
+            chinchilla_rows(fr->f, fr->buf, fr->w, y0, y1, 0, fr->w - 1, -1);
         } else {
             for (int i = 0; i < FACE_DRAWN_PARTS; i++) {
                 face_rect_t r = fr->clear[i];
                 if (r.x2 < r.x1) continue;
-                chinchilla_rows(fr->f, fr->buf, fr->w, maxi(y0, r.y1), mini(y1, r.y2 + 1), r.x1, r.x2);
+                /* The three dedicated skin patches need only their own features.
+                   Eye rectangles still need the complete base to be restored underneath. */
+                int part = i == 4 || i == 5 ? 0 : i == 6 ? 1 : -1;
+                chinchilla_rows(fr->f, fr->buf, fr->w, maxi(y0, r.y1), mini(y1, r.y2 + 1), r.x1, r.x2, part);
             }
         }
         PE(7);
