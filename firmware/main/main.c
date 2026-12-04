@@ -29,6 +29,7 @@
 #include "profile.h"
 #include "mic.h"
 #include "voice.h"
+#include "../../ui/xiaozhi.h"
 
 static const char *TAG = "keypet";
 
@@ -464,7 +465,7 @@ static void mic_task(void *arg)
     for (int k = 0;; k++) {
         if (k % 25 == 0) { /* twice a second: does anyone listen? (Pip's breath and bangs, the noise meter) */
             ui_lock();
-            bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise");
+            bool want = pip_mic_wanted() || !strcmp(shell_where(), "noise") || xiaozhi_is_listening();
             ui_unlock();
             if (want != open) {
                 if (want) open = esp_codec_dev_open(mic, &fs) == ESP_CODEC_DEV_OK, esp_codec_dev_set_in_gain(mic, MIC_GAIN_DB);
@@ -473,7 +474,7 @@ static void mic_task(void *arg)
             }
         }
         if (!open) { vTaskDelay(pdMS_TO_TICKS(20)); continue; }
-        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);
+        if (esp_codec_dev_read(mic, buf, sizeof buf) == ESP_CODEC_DEV_OK) {\n            mic_feed(buf, AUDIO_RATE / 50, AUDIO_RATE);\n            xiaozhi_mic_feed(buf, AUDIO_RATE / 50);\n        }
         else vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -489,18 +490,24 @@ static void audio_task(void *arg)
     esp_codec_dev_open(spk, &fs);
     esp_codec_dev_set_out_vol(spk, 70);
     xTaskCreate(mic_task, "mic", 3072, NULL, 4, NULL); /* after the speaker: it set up the I2S both share */
-    static int16_t buf[256];
+    static int16_t buf[320];
     bool open = true;
     for (;;) {
-        if (!voice_busy()) {
-            /* an open I2S keeps the chip awake: shut it while dark and silent (and the mic, sharing it, is shut) */
-            if (open && !panel_want && !mic_on()) esp_codec_dev_close(spk), open = false;
-            vTaskDelay(pdMS_TO_TICKS(20));
+        bool remote_audio = xiaozhi_audio_pop(buf, 320);
+        bool local_voice = voice_busy();
+        if (!remote_audio && !local_voice) {
+            /* Keep I2S available while XiaoZhi is speaking; otherwise let Pip sleep quietly. */
+            if (open && !panel_want && !mic_on() && !xiaozhi_has_audio()) esp_codec_dev_close(spk), open = false;
+            vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
         if (!open) open = true, esp_codec_dev_open(spk, &fs), esp_codec_dev_set_out_vol(spk, 70);
-        voice_render(buf, 256);
-        esp_codec_dev_write(spk, buf, sizeof buf);
+        if (remote_audio) {
+            esp_codec_dev_write(spk, buf, 320 * sizeof(int16_t));
+        } else {
+            voice_render(buf, 256);
+            esp_codec_dev_write(spk, buf, 256 * sizeof(int16_t));
+        }
     }
 }
 
