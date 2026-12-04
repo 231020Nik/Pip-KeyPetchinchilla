@@ -2311,6 +2311,7 @@ static void ai_touch_action(lv_event_t *event)
 
 static void ai_open(lv_obj_t *scr)
 {
+    xiaozhi_start(); /* Do the network setup in its own task, only when the user opens AI. */
     th_header(scr, "пип-01 // xiaozhi", 48);
     ai_ui.status = th_text_at(scr, th->body, th->text, "Подключаюсь…", -1, 106);
     ai_ui.code = th_text_at(scr, th->big ? th->big : th->digits, th->accent, "···", -1, 174);
