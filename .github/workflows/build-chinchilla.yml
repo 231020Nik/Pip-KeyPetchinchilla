@@ -30,7 +30,7 @@ jobs:
 
           source /opt/esp/idf/export.sh
 
-         CONFIG_LV_USE_FREETYPE=n
+                  printf '%s\n' 'CONFIG_LV_USE_FREETYPE=n' > firmware/sdkconfig
 
           echo "===== SDKCONFIG ====="
           cat firmware/sdkconfig
