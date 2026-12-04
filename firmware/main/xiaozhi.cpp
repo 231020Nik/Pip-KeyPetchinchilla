@@ -76,6 +76,10 @@ static int decoder_frame_duration = 0;
 static std::string ws_rx;
 static uint8_t ws_rx_opcode = 0;
 static int16_t mic_accumulator[OPUS_SAMPLES];
+static MicFrame mic_queue_scratch;
+static MicFrame mic_tx_scratch;
+static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
+static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
 static int mic_accumulator_count = 0;
 static bool started = false;
 
@@ -162,12 +166,11 @@ extern "C" void xiaozhi_mic_feed(const int16_t *samples, int count)
     for (int i = 0; i < count; ++i) {
         mic_accumulator[mic_accumulator_count++] = samples[i];
         if (mic_accumulator_count == OPUS_SAMPLES) {
-            MicFrame frame;
-            memcpy(frame.samples, mic_accumulator, sizeof(frame.samples));
-            if (xQueueSend(mic_queue, &frame, 0) != pdTRUE) {
+            memcpy(mic_queue_scratch.samples, mic_accumulator, sizeof(mic_queue_scratch.samples));
+            if (xQueueSend(mic_queue, &mic_queue_scratch, 0) != pdTRUE) {
                 MicFrame stale;
                 (void)xQueueReceive(mic_queue, &stale, 0);
-                (void)xQueueSend(mic_queue, &frame, 0);
+                (void)xQueueSend(mic_queue, &mic_queue_scratch, 0);
             }
             mic_accumulator_count = 0;
         }
@@ -533,8 +536,8 @@ static void enqueue_speaker_pcm(const int16_t *pcm, int samples)
 {
     if (!pcm || samples <= 0 || !speaker_queue) return;
     const int target_samples = INPUT_RATE * server_frame_duration / 1000;
-    int16_t converted[INPUT_RATE * 120 / 1000];
-    int target = std::min(target_samples, (int)(sizeof(converted) / sizeof(converted[0])));
+    int16_t *converted = speaker_rate_scratch;
+    int target = std::min(target_samples, (int)(INPUT_RATE * 120 / 1000));
 
     if (server_sample_rate == INPUT_RATE && samples == target) {
         memcpy(converted, pcm, (size_t)target * sizeof(int16_t));
@@ -563,7 +566,7 @@ static void enqueue_speaker_pcm(const int16_t *pcm, int samples)
 static void decode_audio_payload(const uint8_t *payload, size_t length)
 {
     if (!payload || !length || !opus_decoder) return;
-    int16_t decoded[48000 * 120 / 1000];
+    int16_t *decoded = decoder_pcm_scratch;
     esp_audio_dec_in_raw_t raw = {
         .buffer = const_cast<uint8_t *>(payload),
         .len = (uint32_t)length,
@@ -571,8 +574,8 @@ static void decode_audio_payload(const uint8_t *payload, size_t length)
         .frame_recover = ESP_AUDIO_DEC_RECOVERY_NONE
     };
     esp_audio_dec_out_frame_t out = {
-        .buffer = reinterpret_cast<uint8_t *>(decoded),
-        .len = sizeof(decoded),
+        .buffer = reinterpret_cast<uint8_t *>(decoder_pcm_scratch),
+        .len = sizeof(decoder_pcm_scratch),
         .needed_size = 0,
         .decoded_size = 0
     };
@@ -583,7 +586,7 @@ static void decode_audio_payload(const uint8_t *payload, size_t length)
         return;
     }
     int samples = (int)(out.decoded_size / sizeof(int16_t));
-    enqueue_speaker_pcm(decoded, samples);
+    enqueue_speaker_pcm(decoder_pcm_scratch, samples);
 }
 
 static void handle_binary_packet(const uint8_t *data, size_t length)
@@ -755,14 +758,13 @@ static void audio_tx_task(void *arg)
     }
 
     std::vector<uint8_t> encoded((size_t)std::max(output_bytes, 2048));
-    MicFrame frame;
     for (;;) {
-        if (xQueueReceive(mic_queue, &frame, pdMS_TO_TICKS(500)) != pdTRUE) continue;
+        if (xQueueReceive(mic_queue, &mic_tx_scratch, pdMS_TO_TICKS(500)) != pdTRUE) continue;
         if (!listening.load() || !ws_connected.load()) continue;
 
         esp_audio_enc_in_frame_t in = {
-            .buffer = reinterpret_cast<uint8_t *>(frame.samples),
-            .len = (uint32_t)sizeof(frame.samples)
+            .buffer = reinterpret_cast<uint8_t *>(mic_tx_scratch.samples),
+            .len = (uint32_t)sizeof(mic_tx_scratch.samples)
         };
         esp_audio_enc_out_frame_t out = {
             .buffer = encoded.data(),
@@ -1054,5 +1056,5 @@ extern "C" void xiaozhi_start(void)
     }
 
     xTaskCreatePinnedToCore(xiaozhi_task, "xiaozhi", 8192, nullptr, 4, nullptr, 0);
-    xTaskCreatePinnedToCore(audio_tx_task, "xiaozhi_audio_tx", 4096, nullptr, 3, nullptr, 1);
+    xTaskCreatePinnedToCore(audio_tx_task, "xiaozhi_audio_tx", 8192, nullptr, 3, nullptr, 1);
 }
