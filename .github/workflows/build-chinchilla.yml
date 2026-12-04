@@ -25,6 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          source /opt/esp/idf/export.sh
           idf.py --version
           bash tools/release.sh
           test -s docs/firmware/firmware.js
