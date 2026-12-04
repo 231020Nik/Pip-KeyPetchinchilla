@@ -527,13 +527,145 @@ FACE_HOT static void blush_rows(const face_t *f, const eye_t *e, uint16_t *buf, 
         }
 }
 
+/* ---------- Chinchilla skin: fur, muzzle, ears and animated whiskers ---------- */
+static bool chin_swapped;
+
+static void chin_px(uint16_t *buf, int w, int x, int y, uint16_t color,
+                    float a, int x0, int x1)
+{
+    if (a <= 0 || x < x0 || x > x1 || y < 0 || x >= w) return;
+    int i = y * w + x;
+    uint16_t dst = chin_swapped ? (uint16_t)(buf[i] << 8 | buf[i] >> 8) : buf[i];
+    uint16_t out = pixel(color, color, 1.0f, 0.0f, clamp01(a), dst, x, y);
+    buf[i] = chin_swapped ? (uint16_t)(out << 8 | out >> 8) : out;
+}
+
+static void chin_ellipse(uint16_t *buf, int w, int y0, int y1,
+                         float cx, float cy, float rx, float ry, uint16_t color,
+                         int x0, int x1)
+{
+    int xa = maxi(x0, maxi(0, (int)(cx - rx - 1)));
+    int xb = mini(x1, (int)(cx + rx + 1));
+    for (int y = maxi(y0, (int)(cy - ry - 1)); y <= mini(y1 - 1, (int)(cy + ry + 1)); y++)
+        for (int x = xa; x <= xb; x++) {
+            float dx = (x + 0.5f - cx) / rx, dy = (y + 0.5f - cy) / ry;
+            float d = (sqrt_fast(dx * dx + dy * dy) - 1.0f) * mn(rx, ry);
+            chin_px(buf, w, x, y, color, clamp01(0.5f - d), x0, x1);
+        }
+}
+
+/* A rotated ellipse keeps its soft edge while an ear folds outward. */
+static void chin_ellipse_rot(uint16_t *buf, int w, int y0, int y1,
+                             float cx, float cy, float rx, float ry, float angle,
+                             uint16_t color, int x0, int x1)
+{
+    float c = cosf(angle), sn = sinf(angle);
+    float ex = sqrt_fast(rx * rx * c * c + ry * ry * sn * sn);
+    float ey = sqrt_fast(rx * rx * sn * sn + ry * ry * c * c);
+    int xa = maxi(x0, maxi(0, (int)(cx - ex - 1)));
+    int xb = mini(x1, (int)(cx + ex + 1));
+    for (int y = maxi(y0, (int)(cy - ey - 1)); y <= mini(y1 - 1, (int)(cy + ey + 1)); y++)
+        for (int x = xa; x <= xb; x++) {
+            float dx = x + 0.5f - cx, dy = y + 0.5f - cy;
+            float lx = c * dx + sn * dy, ly = -sn * dx + c * dy;
+            float nx = lx / rx, ny = ly / ry;
+            float d = (sqrt_fast(nx * nx + ny * ny) - 1.0f) * mn(rx, ry);
+            chin_px(buf, w, x, y, color, clamp01(0.5f - d), x0, x1);
+        }
+}
+
+static void chin_line(uint16_t *buf, int w, int y0, int y1,
+                      float x0, float yy0, float x1, float yy1, float width,
+                      uint16_t color, int clip0, int clip1)
+{
+    float dx = x1 - x0, dy = yy1 - yy0, len = dx * dx + dy * dy;
+    int xa = maxi(clip0, maxi(0, (int)mn(x0, x1) - (int)width - 1));
+    int xb = mini(clip1, (int)mx(x0, x1) + (int)width + 1);
+    for (int y = maxi(y0, (int)mn(yy0, yy1) - (int)width - 1);
+         y <= mini(y1 - 1, (int)mx(yy0, yy1) + (int)width + 1); y++)
+        for (int x = xa; x <= xb; x++) {
+            float t = len > 0 ? clamp01(((x + 0.5f - x0) * dx + (y + 0.5f - yy0) * dy) / len) : 0;
+            float ex = x + 0.5f - (x0 + t * dx), ey = y + 0.5f - (yy0 + t * dy);
+            chin_px(buf, w, x, y, color, clamp01(width + 0.5f - sqrt_fast(ex * ex + ey * ey)), clip0, clip1);
+        }
+}
+
+static void chin_ear(uint16_t *buf, int w, int y0, int y1, bool right,
+                     float drop, int x0, int x1)
+{
+    const uint16_t fur_light = 0xC638, fur_shadow = 0x630C;
+    const uint16_t inner = 0xE2B5, pink = 0xF2B8;
+    float anchor_x = right ? 323.0f : 143.0f;
+    float angle = (right ? 1.0f : -1.0f) * 1.18f * clamp01(drop);
+    float cx = anchor_x + sinf(angle) * 52.0f;
+    float cy = 162.0f - cosf(angle) * 52.0f;
+    chin_ellipse_rot(buf, w, y0, y1, cx, cy, 43, 69, angle, fur_shadow, x0, x1);
+    chin_ellipse_rot(buf, w, y0, y1, cx, cy, 36, 61, angle, fur_light, x0, x1);
+    chin_ellipse_rot(buf, w, y0, y1, cx, cy, 25, 48, angle, inner, x0, x1);
+    chin_ellipse_rot(buf, w, y0, y1, cx, cy, 16, 38, angle, pink, x0, x1);
+}
+
+static void chin_whisker(uint16_t *buf, int w, int y0, int y1,
+                         float x0, float yy0, float xm, float yym, float x1, float yy1,
+                         uint16_t color, int clip0, int clip1)
+{
+    chin_line(buf, w, y0, y1, x0, yy0, xm, yym, 1.25f, color, clip0, clip1);
+    chin_line(buf, w, y0, y1, xm, yym, x1, yy1, 1.25f, color, clip0, clip1);
+}
+
+static void chinchilla_rows(const face_t *f, uint16_t *buf, int w, int y0, int y1,
+                            int x0, int x1)
+{
+    const uint16_t fur = 0x9CB3, fur_light = 0xC638, fur_shadow = 0x630C;
+    const uint16_t white = 0xFFFF, whisker = 0x7BEF, dark = 0x2104;
+    chin_ear(buf, w, y0, y1, false, f->ear_drop, x0, x1);
+    chin_ear(buf, w, y0, y1, true, f->ear_drop, x0, x1);
+
+    /* Soft grey head with a darker edge and lighter forehead. */
+    chin_ellipse(buf, w, y0, y1, 233, 251, 174, 181, fur_shadow, x0, x1);
+    chin_ellipse(buf, w, y0, y1, 233, 247, 168, 176, fur, x0, x1);
+    chin_ellipse(buf, w, y0, y1, 233, 226, 151, 143, fur_light, x0, x1);
+
+    /* A few soft tapered cheek tufts make the silhouette look fluffy. */
+    chin_line(buf, w, y0, y1, 91, 326, 72, 317, 2.2f, fur_light, x0, x1);
+    chin_line(buf, w, y0, y1, 83, 339, 62, 339, 2.2f, fur_light, x0, x1);
+    chin_line(buf, w, y0, y1, 91, 350, 74, 359, 2.2f, fur_light, x0, x1);
+    chin_line(buf, w, y0, y1, 375, 326, 394, 317, 2.2f, fur_light, x0, x1);
+    chin_line(buf, w, y0, y1, 383, 339, 404, 339, 2.2f, fur_light, x0, x1);
+    chin_line(buf, w, y0, y1, 375, 350, 392, 359, 2.2f, fur_light, x0, x1);
+
+    /* Two pale muzzle pads and a small pink nose. */
+    chin_ellipse(buf, w, y0, y1, 211, 313, 39, 30, white, x0, x1);
+    chin_ellipse(buf, w, y0, y1, 255, 313, 39, 30, white, x0, x1);
+    chin_ellipse(buf, w, y0, y1, 233, 295, 13, 10, 0xF2B8, x0, x1);
+    chin_ellipse(buf, w, y0, y1, 233, 293, 8, 5, 0xF98E, x0, x1);
+    chin_line(buf, w, y0, y1, 233, 302, 233, 315, 2.0f, dark, x0, x1);
+    chin_line(buf, w, y0, y1, 233, 315, 220, 323, 2.0f, dark, x0, x1);
+    chin_line(buf, w, y0, y1, 233, 315, 246, 323, 2.0f, dark, x0, x1);
+
+    /* Whiskers gently ripple at rest and respond a little more while being stroked. */
+    float amp = 1.7f + 2.6f * clamp01(f->ear_drop);
+    for (int i = 0; i < 3; i++) {
+        float phase_l = f->whisker_t * 7.0f + i * 1.15f;
+        float phase_r = f->whisker_t * 7.0f + i * 1.15f + 0.7f;
+        float wl = sin_fast(phase_l) * amp;
+        float wr = sin_fast(phase_r) * amp;
+        float sy = 309.0f + i * 9.0f;
+        float ey = 296.0f + i * 24.5f;
+        chin_whisker(buf, w, y0, y1, 181, sy, 145, (sy + ey) * 0.5f + wl,
+                     112 + i * 5, ey + wl * 1.4f, whisker, x0, x1);
+        chin_whisker(buf, w, y0, y1, 285, sy, 321, (sy + ey) * 0.5f + wr,
+                     354 - i * 5, ey + wr * 1.4f, whisker, x0, x1);
+    }
+}
+
 /* one frame: what to clear, what to paint, in which order; shared by the bands */
 typedef struct {
     face_t *f;
     uint16_t *buf;
     int w, h, first, y_start;
-    bool blush;
-    face_rect_t clear[4];
+    bool blush, skin_first;
+    face_rect_t clear[FACE_DRAWN_PARTS];
     eye_setup_t eye[2];
 } frame_t;
 
@@ -543,11 +675,25 @@ FACE_HOT static void frame_rows(void *ctx, int y0, int y1)
     frame_t *fr = ctx;
     band_t *band = &bands[y0 == fr->y_start ? 0 : 1];
     PS
-    for (int i = 0; i < 4; i++) { /* last frame's eyes and cheeks go first */
+    for (int i = 0; i < FACE_DRAWN_PARTS; i++) { /* clear last frame's eyes, cheeks and moving skin patches */
         face_rect_t r = fr->clear[i];
-        for (int y = maxi(r.y1, y0); r.x2 >= r.x1 && y <= r.y2 && y < y1; y++) memset(&fr->buf[y * fr->w + r.x1], 0, (r.x2 - r.x1 + 1) * 2);
+        for (int y = maxi(r.y1, y0); r.x2 >= r.x1 && y <= r.y2 && y < y1; y++)
+            memset(&fr->buf[y * fr->w + r.x1], 0, (r.x2 - r.x1 + 1) * 2);
     }
     PE(4);
+    if (fr->f->chinchilla) {
+        PS
+        if (fr->skin_first) {
+            chinchilla_rows(fr->f, fr->buf, fr->w, y0, y1, 0, fr->w - 1);
+        } else {
+            for (int i = 0; i < FACE_DRAWN_PARTS; i++) {
+                face_rect_t r = fr->clear[i];
+                if (r.x2 < r.x1) continue;
+                chinchilla_rows(fr->f, fr->buf, fr->w, maxi(y0, r.y1), mini(y1, r.y2 + 1), r.x1, r.x2);
+            }
+        }
+        PE(7);
+    }
     {
     PS
     if (fr->blush)
@@ -575,14 +721,39 @@ face_rect_t face_draw(face_t *f, uint16_t *buf, int w, int h)
     fr.f = f, fr.buf = buf, fr.w = w, fr.h = h;
     fr.blush = f->blush > 0.01f;
     fr.first = f->eye[0].w * f->eye[0].h < f->eye[1].w * f->eye[1].h ? 0 : 1;
-    for (int i = 0; i < 4; i++) fr.clear[i] = f->drawn[i], dirty = rect_union(dirty, f->drawn[i]);
+    fr.skin_first = f->chinchilla && !f->skin_ready;
+    chin_swapped = f->swapped != 0;
+
+    /* Build the next set of paint boxes first, then clear the union of old and new positions.
+       This is what lets ears and whiskers move without leaving trails on the RGB565 canvas. */
+    face_rect_t next[FACE_DRAWN_PARTS];
+    for (int i = 0; i < FACE_DRAWN_PARTS; i++) next[i] = none;
     for (int i = 0; i < 2; i++) {
         float rx, ry, cx, cy;
-        f->drawn[2 + i] = fr.blush ? blush_rect(&f->eye[i], w, h, &rx, &ry, &cx, &cy) : none;
         eye_prepare(f, &f->eye[i], w, h, &fr.eye[i]);
-        f->drawn[i] = fr.eye[i].r;
+        next[i] = fr.eye[i].r;
+        if (fr.blush) next[2 + i] = blush_rect(&f->eye[i], w, h, &rx, &ry, &cx, &cy);
     }
-    for (int i = 0; i < 4; i++) dirty = rect_union(dirty, f->drawn[i]);
+    if (f->chinchilla) {
+        /* Fixed conservative dirty areas cover the full travel of each folding ear and the whisker tips. */
+        next[4] = (face_rect_t){28, 38, 190, 194};
+        next[5] = (face_rect_t){276, 38, 438, 194};
+        next[6] = (face_rect_t){105, 286, 366, 355};
+    }
+
+    for (int i = 0; i < FACE_DRAWN_PARTS; i++) {
+        face_rect_t was = f->drawn[i];
+        fr.clear[i] = rect_union(was, next[i]);
+        dirty = rect_union(dirty, fr.clear[i]);
+        f->drawn[i] = next[i];
+    }
+
+    /* The skin is static apart from the three small animated patches. Signal its first full paint
+       separately: index FACE_DRAWN_PARTS is an invalidation marker, not a rectangle to erase. */
+    f->drawn[FACE_DRAWN_PARTS] = fr.skin_first ? (face_rect_t){55, 35, w - 56, h - 48} : none;
+    if (fr.skin_first) dirty = rect_union(dirty, f->drawn[FACE_DRAWN_PARTS]);
+    if (f->chinchilla) f->skin_ready = 1;
+
     if (dirty.x2 < dirty.x1) return dirty;
     fr.y_start = dirty.y1;
     if (face_parallel) face_parallel(frame_rows, &fr, dirty.y1, dirty.y2 + 1);
