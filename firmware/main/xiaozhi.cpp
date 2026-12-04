@@ -84,7 +84,7 @@ static MicFrame mic_stale_scratch;
 static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
 static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
 static int mic_accumulator_count = 0;
-static bool started = false;
+static std::atomic<bool> started{false};
 
 static void copy_text(char *dst, size_t size, const char *src)
 {
@@ -759,6 +759,9 @@ static void audio_tx_task(void *arg)
     }
 
     std::vector<uint8_t> encoded((size_t)std::max(output_bytes, 2048));
+    // Reuse the packet buffer: allocating/freeing it every 60 ms fragments the small internal heap.
+    std::vector<uint8_t> packet;
+    packet.reserve((size_t)std::max(output_bytes, 2048) + 16);
     for (;;) {
         if (xQueueReceive(mic_queue, &mic_tx_scratch, pdMS_TO_TICKS(500)) != pdTRUE) continue;
         if (!listening.load() || !ws_connected.load()) continue;
@@ -781,7 +784,6 @@ static void audio_tx_task(void *arg)
 
         auto client = get_ws();
         if (!client || !esp_websocket_client_is_connected(client)) continue;
-        std::vector<uint8_t> packet;
         if (ws_version == 2) {
             packet.resize(16 + out.encoded_bytes);
             uint16_t v = htons(2), type = htons(0);
@@ -1006,15 +1008,23 @@ extern "C" void xiaozhi_toggle_listening(void)
     }
 }
 
-extern "C" void xiaozhi_start(void)
+static void xiaozhi_init_task(void *arg)
 {
-    if (started) return;
-    started = true;
+    (void)arg;
 
-    mic_queue = xQueueCreate(4, sizeof(MicFrame));
-    speaker_queue = xQueueCreate(10, sizeof(PcmFrame));
+    // Allocate queues and bring up networking on a dedicated task, never on ESP-IDF's
+    // small app_main stack or while LVGL is holding its UI mutex.
+    mic_queue = xQueueCreate(3, sizeof(MicFrame));
+    speaker_queue = xQueueCreate(6, sizeof(PcmFrame));
     if (!mic_queue || !speaker_queue) {
+        if (mic_queue) vQueueDelete(mic_queue);
+        if (speaker_queue) vQueueDelete(speaker_queue);
+        mic_queue = nullptr;
+        speaker_queue = nullptr;
         set_state(XIAOZHI_STATE_ERROR, "Не хватило памяти для аудиоочередей");
+        set_hint("Пип продолжит работать без ИИ. Закрой и снова открой приложение ИИ.");
+        started.store(false);
+        vTaskDelete(nullptr);
         return;
     }
 
@@ -1045,7 +1055,13 @@ extern "C" void xiaozhi_start(void)
 
     if (!wifi.Initialize(config)) {
         set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить Wi-Fi");
-        set_hint("Перезапусти Пипа. Существующее меню продолжает работать.");
+        set_hint("Пип продолжит работать без ИИ. Попробуй снова открыть приложение.");
+        vQueueDelete(mic_queue);
+        vQueueDelete(speaker_queue);
+        mic_queue = nullptr;
+        speaker_queue = nullptr;
+        started.store(false);
+        vTaskDelete(nullptr);
         return;
     }
 
@@ -1057,6 +1073,33 @@ extern "C" void xiaozhi_start(void)
         wifi.StartStation();
     }
 
-    xTaskCreatePinnedToCore(xiaozhi_task, "xiaozhi", 8192, nullptr, 4, nullptr, 0);
-    xTaskCreatePinnedToCore(audio_tx_task, "xiaozhi_audio_tx", 8192, nullptr, 3, nullptr, 1);
+    TaskHandle_t network_task = nullptr;
+    TaskHandle_t encoder_task = nullptr;
+    BaseType_t network_ok = xTaskCreatePinnedToCore(
+        xiaozhi_task, "xiaozhi", 8192, nullptr, 3, &network_task, 0);
+    BaseType_t encoder_ok = xTaskCreatePinnedToCore(
+        audio_tx_task, "xiaozhi_audio_tx", 6144, nullptr, 2, &encoder_task, 1);
+    if (network_ok != pdPASS || encoder_ok != pdPASS) {
+        if (network_task) vTaskDelete(network_task);
+        if (encoder_task) vTaskDelete(encoder_task);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить задачи ИИ");
+        set_hint("Недостаточно свободной памяти. Перезапусти приложение.");
+    }
+
+    vTaskDelete(nullptr);
+}
+
+extern "C" void xiaozhi_start(void)
+{
+    bool expected = false;
+    if (!started.compare_exchange_strong(expected, true)) return;
+
+    set_state(XIAOZHI_STATE_STARTING, "Запускаю XiaoZhi…");
+    BaseType_t ok = xTaskCreatePinnedToCore(
+        xiaozhi_init_task, "xiaozhi_init", 6144, nullptr, 3, nullptr, 0);
+    if (ok != pdPASS) {
+        started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить ИИ");
+        set_hint("Пип продолжит работать. Освободи память и открой приложение снова.");
+    }
 }
