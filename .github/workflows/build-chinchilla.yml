@@ -27,6 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s\n' 'CONFIG_LV_USE_FREETYPE=y' > firmware/sdkconfig
+          echo "===== SDKCONFIG ====="
+cat firmware/sdkconfig
+
+echo "===== COMPONENT MANAGER VERSION ====="
+python -c "import importlib.metadata; print(importlib.metadata.version('idf-component-manager'))"
+
+echo "===== LVGL DEPENDENCY ====="
+grep -n -A 8 -B 2 'lvgl/lvgl' firmware/main/idf_component.yml
           source /opt/esp/idf/export.sh
           idf.py --version
           bash tools/release.sh
