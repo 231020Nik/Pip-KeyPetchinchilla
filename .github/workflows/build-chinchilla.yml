@@ -8,6 +8,10 @@ on:
     paths-ignore:
       - 'docs/firmware/firmware.js'
 
+concurrency:
+  group: pip-firmware-build-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: write
 
