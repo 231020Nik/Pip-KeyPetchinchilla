@@ -1,4 +1,5 @@
 
+
 name: Build Chinchilla firmware
 
 on:
@@ -26,15 +27,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           printf '%s\n' 'CONFIG_LV_USE_FREETYPE=y' > firmware/sdkconfig
+
           echo "===== SDKCONFIG ====="
-cat firmware/sdkconfig
+          cat firmware/sdkconfig
 
-echo "===== COMPONENT MANAGER VERSION ====="
-python -c "import importlib.metadata; print(importlib.metadata.version('idf-component-manager'))"
+          echo "===== COMPONENT MANAGER VERSION ====="
+          python -c "import importlib.metadata; print(importlib.metadata.version('idf-component-manager'))"
 
-echo "===== LVGL DEPENDENCY ====="
-grep -n -A 8 -B 2 'lvgl/lvgl' firmware/main/idf_component.yml
+          echo "===== LVGL DEPENDENCY ====="
+          grep -n -A 8 -B 2 'lvgl/lvgl' firmware/main/idf_component.yml
+
           source /opt/esp/idf/export.sh
           idf.py --version
           bash tools/release.sh
@@ -47,7 +51,6 @@ grep -n -A 8 -B 2 'lvgl/lvgl' firmware/main/idf_component.yml
         run: |
           echo "===== ESP-IDF STDERR ====="
           find firmware/build-release/log -type f -name 'idf_py_stderr_output_*' -exec tail -n 250 {} \; || true
-
           echo "===== ESP-IDF STDOUT ====="
           find firmware/build-release/log -type f -name 'idf_py_stdout_output_*' -exec tail -n 250 {} \; || true
 
