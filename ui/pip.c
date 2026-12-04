@@ -150,7 +150,8 @@ static struct {
     lv_obj_t *canvas, *text;
     lv_draw_buf_t *buf, *back; /* back: a second canvas when the face renders in the background (face_start) */
     face_t rface;              /* the frame being drawn in the background: a snapshot of face */
-    face_rect_t front_rects[4], back_rects[4];
+    face_rect_t front_rects[FACE_DRAWN_COUNT], back_rects[FACE_DRAWN_COUNT];
+    bool front_skin_ready, back_skin_ready; /* each ping-pong buffer gets its own first skin paint */
     bool pending;
     uint32_t last_swap;
     face_t face;
@@ -163,7 +164,7 @@ static struct {
     bool meet_pending;
     spring_t shape[2][SHAPE_N];
     spring_t open, squash, look_x, look_y, head_yaw, head_pitch, head_roll, dizzy;
-    spring_t tint[3], blush, tremble, nod, wag;
+    spring_t tint[3], blush, tremble, nod, wag, ear_relax;
     const char *text_shown;
     float wink_t, next_wink;
     /* scene effects */
@@ -597,6 +598,11 @@ static void update(float dt)
         else if (s.react_mood != PIP_LOVE) react(PIP_HAPPY, 1.0f, "pet");
         if (s.react_mood == PIP_HAPPY && !voice_busy()) say(VOICE_PURR); /* keeps purring while stroked */
     }
+    /* The ears soften into a relaxed outward fold while a finger is moving across the face. */
+    bool being_petted = s.petting && s.touching && s.pet_recent > 0;
+    spring(&s.ear_relax, being_petted ? 1.0f : 0.0f, 7.0f, 0.82f, dt);
+    s.face.ear_drop = fmaxf(0.0f, fminf(1.0f, s.ear_relax.x));
+    s.face.whisker_t = s.t;
     /* the mic hears his own voice from the speaker: nothing it picks up then (or just after) is someone else's */
     static float hush;
     hush = voice_busy() ? 0 : hush + dt;
@@ -718,6 +724,7 @@ static void update(float dt)
     float swing = sinf(s.t * 13); /* yes / no: the head swings about twice a second, the pupils stay on you */
     float hy = s.head_yaw.x + s.wag.x * swing, hp = s.head_pitch.x + s.nod.x * swing, hr = s.head_roll.x;
     float open = fmaxf(s.open.x, 0) * (1 - shut), sq = s.squash.x;
+    open *= 1.0f - 0.16f * s.face.ear_drop; /* a small contented squint during a stroke */
     float trem = fmaxf(s.tremble.x, 0), jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
     for (int i = 0; i < 2; i++) {
         float side = i ? 1.0f : -1.0f;
@@ -798,7 +805,7 @@ static void update(float dt)
    the eyes is not copied to the screen again */
 static void redraw(const face_rect_t *was, const face_rect_t *now)
 {
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < FACE_DRAWN_COUNT; i++) {
         face_rect_t a = was[i].x2 >= was[i].x1 ? was[i] : now[i], b = now[i].x2 >= now[i].x1 ? now[i] : a;
         if (a.x2 < a.x1) continue;
         lv_area_t r = {LV_MIN(a.x1, b.x1), LV_MIN(a.y1, b.y1), LV_MAX(a.x2, b.x2), LV_MAX(a.y2, b.y2)};
@@ -970,6 +977,8 @@ static void tick_cb(lv_timer_t *t)
             redraw(s.front_rects, s.rface.drawn);
             memcpy(s.back_rects, s.front_rects, sizeof s.back_rects);
             memcpy(s.front_rects, s.rface.drawn, sizeof s.front_rects);
+            s.back_skin_ready = s.front_skin_ready;
+            s.front_skin_ready = s.rface.skin_ready;
             s.pending = false;
             frame_took((float)lv_tick_elaps(s.last_swap));
             s.last_swap = lv_tick_get();
@@ -977,6 +986,7 @@ static void tick_cb(lv_timer_t *t)
         if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return; /* the cores rest until the next frame is due */
         s.last_draw = lv_tick_get();
         s.rface = s.face; /* this moment's eyes, drawn over what the back canvas held two frames ago */
+        s.rface.skin_ready = s.back_skin_ready;
         memcpy(s.rface.drawn, s.back_rects, sizeof s.rface.drawn);
         s.pending = true;
         face_start(&s.rface, (uint16_t *)s.back->data, SCR, SCR);
@@ -984,7 +994,7 @@ static void tick_cb(lv_timer_t *t)
     }
     if (s.eco && lv_tick_elaps(s.last_draw) < ECO_FRAME_MS) return;
     s.last_draw = lv_tick_get();
-    face_rect_t was[4];
+    face_rect_t was[FACE_DRAWN_COUNT];
     memcpy(was, s.face.drawn, sizeof was);
     face_draw(&s.face, (uint16_t *)s.buf->data, SCR, SCR);
     dev_paint((uint16_t *)s.buf->data, s.face.drawn);
@@ -1040,7 +1050,7 @@ void pip_create(lv_obj_t *parent)
         s.back = lv_draw_buf_create(SCR, SCR, cf, 0);
         LV_ASSERT_MALLOC(s.back);
         lv_draw_buf_clear(s.back, NULL);
-        for (int i = 0; i < 4; i++) s.front_rects[i] = s.back_rects[i] = (face_rect_t){0, 0, -1, -1};
+        for (int i = 0; i < FACE_DRAWN_COUNT; i++) s.front_rects[i] = s.back_rects[i] = (face_rect_t){0, 0, -1, -1};
     }
     s.canvas = lv_canvas_create(parent);
     lv_canvas_set_draw_buf(s.canvas, s.buf);
@@ -1051,6 +1061,9 @@ void pip_create(lv_obj_t *parent)
     lv_obj_add_event_cb(s.canvas, touch_cb, LV_EVENT_PRESS_LOST, NULL);
     dev_create(parent); /* over the canvas */
 
+    s.face.chinchilla = 1;
+    s.face.ear_drop = 0;
+    s.face.whisker_t = 0;
     s.face.color = 0xFFFF;
     s.face.pupil_color = 0x18C3; /* #1C1C1C: a touch above black so a pupil at the rim still reads on AMOLED */
     s.face.heart_color = 0xFA2F; /* #FF4479 */
