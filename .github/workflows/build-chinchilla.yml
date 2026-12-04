@@ -31,7 +31,7 @@ jobs:
           source /opt/esp/idf/export.sh
           python -m pip install --upgrade "idf-component-manager>=2.4.11,<3.0"
 
-                  printf '%s\n' 'CONFIG_LV_USE_FREETYPE=n' > firmware/sdkconfig
+          printf '%s\n' 'CONFIG_LV_USE_FREETYPE=n' > firmware/sdkconfig
 
           echo "===== SDKCONFIG ====="
           cat firmware/sdkconfig
@@ -44,6 +44,8 @@ jobs:
 
           idf.py --version
           bash tools/release.sh
+          echo "===== USB CONSOLE CONFIG ====="
+          grep -E '^CONFIG_ESP_CONSOLE_(USB_SERIAL_JTAG|UART_DEFAULT)=' firmware/sdkconfig || true
           test -s docs/firmware/firmware.js
           echo "Bundle size: $(du -h docs/firmware/firmware.js | cut -f1)"
 
