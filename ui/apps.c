@@ -2275,7 +2275,7 @@ static void dc_open(lv_obj_t *scr)
 /* ================= XiaoZhi voice assistant ================= */
 
 static struct {
-    lv_obj_t *status, *code, *hint, *transcript;
+    lv_obj_t *code, *transcript;
     lv_timer_t *timer;
 } ai_ui;
 
@@ -2284,20 +2284,15 @@ static void ai_refresh(lv_timer_t *timer)
     (void)timer;
     xiaozhi_info_t info;
     xiaozhi_get_info(&info);
-    if (ai_ui.status) lv_label_set_text(ai_ui.status, info.status);
+
     if (ai_ui.code) {
-        const char *code = info.code[0] ? info.code : (info.connected ? "ГОТОВ" : "···");
+        /* Keep the activation code visible while the network task changes state. */
+        const char *code = info.code[0] ? info.code : (info.connected ? "ГОТОВ" : "······");
         lv_label_set_text(ai_ui.code, code);
     }
-    if (ai_ui.hint) {
-        const char *hint = info.hint[0] ? info.hint :
-            (info.state == XIAOZHI_STATE_ACTIVATION
-                ? "Открой xiaozhi.me на телефоне и введи код."
-                : "Подключение к официальному сервису XiaoZhi.");
-        lv_label_set_text(ai_ui.hint, hint);
-    }
+
     if (ai_ui.transcript) {
-        const char *line = info.transcript[0] ? info.transcript : "Твои и ответы XiaoZhi появятся здесь";
+        const char *line = info.transcript[0] ? info.transcript : "Ответ XiaoZhi появится здесь";
         lv_label_set_text(ai_ui.transcript, line);
     }
 }
@@ -2311,22 +2306,23 @@ static void ai_touch_action(lv_event_t *event)
 
 static void ai_open(lv_obj_t *scr)
 {
-    xiaozhi_start(); /* Do the network setup in its own task, only when the user opens AI. */
-    th_header(scr, "пип-01 // xiaozhi", 48);
-    ai_ui.status = th_text_at(scr, th->body, th->text, "Подключаюсь…", -1, 106);
-    ai_ui.code = th_text_at(scr, th->big ? th->big : th->digits, th->accent, "···", -1, 174);
-    ai_ui.hint = th_text_at(scr, th->small, th->dim, "", -1, 250);
-    lv_obj_set_width(ai_ui.hint, SCR - 56);
-    lv_label_set_long_mode(ai_ui.hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_align(ai_ui.hint, LV_TEXT_ALIGN_CENTER, 0);
-    ai_ui.transcript = th_text_at(scr, th->small, th->text, "", -1, 310);
+    memset(&ai_ui, 0, sizeof(ai_ui));
+    xiaozhi_start(); /* Network setup runs in its own task. */
+
+    /* Minimal AI screen: activation code, conversation text and one control. */
+    ai_ui.code = th_text_at(scr, th->big ? th->big : th->digits, th->accent, "······", -1, 112);
+    lv_obj_set_width(ai_ui.code, SCR - 28);
+    lv_label_set_long_mode(ai_ui.code, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_align(ai_ui.code, LV_TEXT_ALIGN_CENTER, 0);
+
+    ai_ui.transcript = th_text_at(scr, th->body, th->text, "Ответ XiaoZhi появится здесь", -1, 232);
     lv_obj_set_width(ai_ui.transcript, SCR - 64);
     lv_label_set_long_mode(ai_ui.transcript, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_align(ai_ui.transcript, LV_TEXT_ALIGN_CENTER, 0);
+
     th_button_at(scr, 148, 356, 170, "СТАРТ / СТОП", true, ai_touch_action);
-    th_footer(scr, "верхняя кнопка — разговор  |  нижняя — назад", 420);
     ai_refresh(NULL);
-    ai_ui.timer = lv_timer_create(ai_refresh, 500, NULL);
+    ai_ui.timer = lv_timer_create(ai_refresh, 300, NULL);
 }
 
 static void ai_close(void)
