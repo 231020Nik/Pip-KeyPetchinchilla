@@ -12,3 +12,6 @@ if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/../../private/aitu_mark.c AND NOT DEFINED EN
     target_sources(${COMPONENT_LIB} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../private/aitu_mark.c)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE KEYPET_AITU)
 endif()
+
+/* Temporary renderer profiling: measure CPU cycles spent in each face-rendering stage. */
+target_compile_definitions(${COMPONENT_LIB} PRIVATE FACE_PROFILE)
