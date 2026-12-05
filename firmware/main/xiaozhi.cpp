@@ -85,6 +85,10 @@ static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
 static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
 static int mic_accumulator_count = 0;
 static std::atomic<bool> started{false};
+static std::atomic<bool> wifi_setup_requested{false};
+/* Accessed only by the XiaoZhi network task. */
+static bool wifi_station_started = false;
+static bool wifi_was_config_mode = false;
 
 static void copy_text(char *dst, size_t size, const char *src)
 {
@@ -137,6 +141,34 @@ extern "C" void xiaozhi_get_info(xiaozhi_info_t *out)
     out->connected = ws_connected.load();
     out->listening = listening.load();
     portEXIT_CRITICAL(&info_mux);
+}
+
+extern "C" void xiaozhi_wifi_get_info(xiaozhi_wifi_info_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    auto &wifi = WifiManager::GetInstance();
+    out->initialized = wifi.IsInitialized();
+    if (!out->initialized) return;
+
+    out->connected = wifi.IsConnected();
+    out->configuring = wifi.IsConfigMode();
+
+    const std::string ssid = wifi.GetSsid();
+    const std::string ip = wifi.GetIpAddress();
+    const std::string ap_ssid = wifi.GetApSsid();
+    const std::string ap_url = wifi.GetApWebUrl();
+    copy_text(out->ssid, sizeof(out->ssid), ssid.c_str());
+    copy_text(out->ip, sizeof(out->ip), ip.c_str());
+    copy_text(out->ap_ssid, sizeof(out->ap_ssid), ap_ssid.c_str());
+    copy_text(out->ap_url, sizeof(out->ap_url), ap_url.c_str());
+}
+
+extern "C" void xiaozhi_wifi_request_config(void)
+{
+    wifi_setup_requested.store(true);
+    if (!started.load()) xiaozhi_start();
 }
 
 extern "C" bool xiaozhi_is_listening(void)
@@ -198,6 +230,70 @@ static void set_listening(bool value)
 static esp_websocket_client_handle_t get_ws(void)
 {
     return ws_client.load();
+}
+
+/* Called only by the network task (including the activation wait). */
+static bool wifi_service(WifiManager &wifi)
+{
+    if (wifi_setup_requested.exchange(false)) {
+        listening.store(false);
+        remote_speaking.store(false);
+        if (!wifi.IsConfigMode()) {
+            wifi.StopStation();
+            wifi_station_started = false;
+            wifi.StartConfigAp();
+        }
+        wifi_was_config_mode = true;
+    }
+
+    if (wifi.IsConfigMode()) {
+        wifi_was_config_mode = true;
+        set_state(XIAOZHI_STATE_WIFI, "Настройка Wi-Fi");
+        const std::string ap = wifi.GetApSsid();
+        const std::string url = wifi.GetApWebUrl();
+        char hint[160];
+        if (!ap.empty() && !url.empty()) {
+            snprintf(hint, sizeof(hint), "Подключи телефон к %s и открой %s.", ap.c_str(), url.c_str());
+        } else {
+            copy_text(hint, sizeof(hint), "Подключись телефоном к сети Pip-Xiaozhi и открой 192.168.4.1.");
+        }
+        set_hint(hint);
+        return false;
+    }
+
+    /* The config portal stops itself after saving. Start station mode with the new credentials. */
+    if (wifi_was_config_mode) {
+        wifi_was_config_mode = false;
+        if (SsidManager::GetInstance().GetSsidList().empty()) {
+            wifi.StartConfigAp();
+            wifi_was_config_mode = true;
+            return false;
+        }
+        wifi.StartStation();
+        wifi_station_started = true;
+        set_state(XIAOZHI_STATE_WIFI, "Подключаюсь к Wi-Fi…");
+        set_hint("Сеть сохранена. Подключаюсь к роутеру…");
+        return false;
+    }
+
+    if (!wifi_station_started) {
+        if (SsidManager::GetInstance().GetSsidList().empty()) {
+            wifi.StartConfigAp();
+            wifi_was_config_mode = true;
+            return false;
+        }
+        wifi.StartStation();
+        wifi_station_started = true;
+        set_state(XIAOZHI_STATE_WIFI, "Подключаюсь к Wi-Fi…");
+        return false;
+    }
+
+    if (!wifi.IsConnected()) {
+        set_state(XIAOZHI_STATE_WIFI, "Ожидаю подключения к Wi-Fi…");
+        set_hint("Проверяю сохранённую сеть. Для смены сети открой приложение Wi-Fi.");
+        return false;
+    }
+    return true;
 }
 
 static bool ws_send_text(const std::string &text)
@@ -440,18 +536,16 @@ static cJSON *query_service(void)
     return root;
 }
 
-static bool activate_until_bound(const std::string &challenge)
+static bool activate_until_bound(WifiManager &wifi, const std::string &challenge)
 {
     (void)challenge; // v1 activation deliberately sends {}, as required by the service contract.
     std::string url = OTA_URL;
     url += "activate";
 
     for (;;) {
+        while (!wifi_service(wifi)) vTaskDelay(pdMS_TO_TICKS(500));
         vTaskDelay(pdMS_TO_TICKS(6000));
-        if (!WifiManager::GetInstance().IsConnected()) {
-            set_state(XIAOZHI_STATE_WIFI, "Wi-Fi отключён, жду подключения…");
-            continue;
-        }
+        if (!wifi.IsConnected()) continue;
 
         int status = 0;
         std::string response;
@@ -860,7 +954,7 @@ static bool connect_websocket(const std::string &url, const std::string &token)
     return true;
 }
 
-static bool process_activation(cJSON *root)
+static bool process_activation(cJSON *root, WifiManager &wifi)
 {
     cJSON *activation = cJSON_GetObjectItemCaseSensitive(root, "activation");
     if (!cJSON_IsObject(activation)) return false;
@@ -882,7 +976,7 @@ static bool process_activation(cJSON *root)
     }
 
     ESP_LOGI(TAG, "Получен код активации XiaoZhi");
-    return activate_until_bound(challenge);
+    return activate_until_bound(wifi, challenge);
 }
 
 static void xiaozhi_task(void *arg)
@@ -891,18 +985,8 @@ static void xiaozhi_task(void *arg)
     auto &wifi = WifiManager::GetInstance();
     load_identity();
 
-    set_state(XIAOZHI_STATE_WIFI, "Подключаюсь к Wi-Fi…");
-    while (!wifi.IsConnected()) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-
     for (;;) {
-        if (!wifi.IsConnected()) {
-            ws_connected.store(false);
-            set_state(XIAOZHI_STATE_WIFI, "Ожидаю Wi-Fi…");
-            vTaskDelay(pdMS_TO_TICKS(1500));
-            continue;
-        }
+        while (!wifi_service(wifi)) vTaskDelay(pdMS_TO_TICKS(500));
 
         set_state(XIAOZHI_STATE_ACTIVATING, "Получаю настройки XiaoZhi…");
         cJSON *root = query_service();
@@ -913,7 +997,7 @@ static void xiaozhi_task(void *arg)
             continue;
         }
 
-        bool activated = process_activation(root);
+        bool activated = process_activation(root, wifi);
         cJSON_Delete(root);
         if (activated) {
             root = nullptr;
@@ -955,8 +1039,8 @@ static void xiaozhi_task(void *arg)
         }
 
         // esp_websocket_client owns the reconnect loop. Keep the task alive while Wi-Fi remains available.
-        while (wifi.IsConnected() && get_ws() != nullptr) {
-            vTaskDelay(pdMS_TO_TICKS(1000));
+        while (wifi.IsConnected() && get_ws() != nullptr && !wifi_setup_requested.load()) {
+            vTaskDelay(pdMS_TO_TICKS(500));
         }
 
         ws_connected.store(false);
@@ -1066,11 +1150,13 @@ static void xiaozhi_init_task(void *arg)
     }
 
     if (SsidManager::GetInstance().GetSsidList().empty()) {
-        set_state(XIAOZHI_STATE_WIFI, "Подключи Пипа к Wi-Fi");
-        set_hint("Подключись телефоном к точке Pip-Xiaozhi и открой 192.168.4.1.");
         wifi.StartConfigAp();
+        wifi_station_started = false;
+        wifi_was_config_mode = true;
     } else {
         wifi.StartStation();
+        wifi_station_started = true;
+        wifi_was_config_mode = false;
     }
 
     TaskHandle_t network_task = nullptr;
