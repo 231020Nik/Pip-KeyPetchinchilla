@@ -91,11 +91,40 @@ static std::atomic<bool> wifi_setup_requested{false};
 static bool wifi_station_started = false;
 static bool wifi_was_config_mode = false;
 
+/* The LVGL thread must never call WifiManager directly: its methods take an internal
+   mutex, and Initialize() holds that mutex while bringing up the Wi-Fi driver.
+   Keep a small, lock-free-to-read snapshot for the UI instead. */
+static portMUX_TYPE wifi_info_mux = portMUX_INITIALIZER_UNLOCKED;
+static xiaozhi_wifi_info_t wifi_info_cache = {};
+
 static void copy_text(char *dst, size_t size, const char *src)
 {
     if (!size) return;
     if (!src) src = "";
     snprintf(dst, size, "%s", src);
+}
+
+static void update_wifi_info(WifiManager &wifi)
+{
+    xiaozhi_wifi_info_t snapshot = {};
+    snapshot.initialized = wifi.IsInitialized();
+    if (snapshot.initialized) {
+        snapshot.connected = wifi.IsConnected();
+        snapshot.configuring = wifi.IsConfigMode();
+
+        const std::string ssid = wifi.GetSsid();
+        const std::string ip = wifi.GetIpAddress();
+        const std::string ap_ssid = wifi.GetApSsid();
+        const std::string ap_url = wifi.GetApWebUrl();
+        copy_text(snapshot.ssid, sizeof(snapshot.ssid), ssid.c_str());
+        copy_text(snapshot.ip, sizeof(snapshot.ip), ip.c_str());
+        copy_text(snapshot.ap_ssid, sizeof(snapshot.ap_ssid), ap_ssid.c_str());
+        copy_text(snapshot.ap_url, sizeof(snapshot.ap_url), ap_url.c_str());
+    }
+
+    portENTER_CRITICAL(&wifi_info_mux);
+    memcpy(&wifi_info_cache, &snapshot, sizeof(snapshot));
+    portEXIT_CRITICAL(&wifi_info_mux);
 }
 
 static void set_state(int state, const char *status)
@@ -147,23 +176,12 @@ extern "C" void xiaozhi_get_info(xiaozhi_info_t *out)
 extern "C" void xiaozhi_wifi_get_info(xiaozhi_wifi_info_t *out)
 {
     if (!out) return;
-    memset(out, 0, sizeof(*out));
 
-    auto &wifi = WifiManager::GetInstance();
-    out->initialized = wifi.IsInitialized();
-    if (!out->initialized) return;
-
-    out->connected = wifi.IsConnected();
-    out->configuring = wifi.IsConfigMode();
-
-    const std::string ssid = wifi.GetSsid();
-    const std::string ip = wifi.GetIpAddress();
-    const std::string ap_ssid = wifi.GetApSsid();
-    const std::string ap_url = wifi.GetApWebUrl();
-    copy_text(out->ssid, sizeof(out->ssid), ssid.c_str());
-    copy_text(out->ip, sizeof(out->ip), ip.c_str());
-    copy_text(out->ap_ssid, sizeof(out->ap_ssid), ap_ssid.c_str());
-    copy_text(out->ap_url, sizeof(out->ap_url), ap_url.c_str());
+    /* Only copy the cached snapshot here. In particular, do not call WifiManager:
+       this function is called by the LVGL timer while the UI mutex is held. */
+    portENTER_CRITICAL(&wifi_info_mux);
+    memcpy(out, &wifi_info_cache, sizeof(*out));
+    portEXIT_CRITICAL(&wifi_info_mux);
 }
 
 extern "C" void xiaozhi_wifi_request_config(void)
@@ -993,7 +1011,11 @@ static void xiaozhi_task(void *arg)
     load_identity();
 
     for (;;) {
-        while (!wifi_service(wifi)) vTaskDelay(pdMS_TO_TICKS(500));
+        while (!wifi_service(wifi)) {
+            update_wifi_info(wifi);
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+        update_wifi_info(wifi);
 
         set_state(XIAOZHI_STATE_ACTIVATING, "Получаю настройки XiaoZhi…");
         cJSON *root = query_service();
@@ -1047,8 +1069,10 @@ static void xiaozhi_task(void *arg)
 
         // esp_websocket_client owns the reconnect loop. Keep the task alive while Wi-Fi remains available.
         while (wifi.IsConnected() && get_ws() != nullptr && !wifi_setup_requested.load()) {
+            update_wifi_info(wifi);
             vTaskDelay(pdMS_TO_TICKS(500));
         }
+        update_wifi_info(wifi);
 
         ws_connected.store(false);
         listening.store(false);
@@ -1151,6 +1175,7 @@ static void xiaozhi_init_task(void *arg)
         wifi_station_started = true;
         wifi_was_config_mode = false;
     }
+    update_wifi_info(wifi);
 
     TaskHandle_t network_task = nullptr;
     BaseType_t network_ok = xTaskCreatePinnedToCore(
