@@ -28,7 +28,19 @@ typedef struct {
     char transcript[144];
 } xiaozhi_info_t;
 
+typedef struct {
+    bool initialized;
+    bool connected;
+    bool configuring;
+    char ssid[33];
+    char ip[16];
+    char ap_ssid[40];
+    char ap_url[64];
+} xiaozhi_wifi_info_t;
+
 void xiaozhi_get_info(xiaozhi_info_t *out);
+void xiaozhi_wifi_get_info(xiaozhi_wifi_info_t *out);
+void xiaozhi_wifi_request_config(void);
 bool xiaozhi_is_listening(void);
 bool xiaozhi_has_audio(void);
 bool xiaozhi_audio_pop(int16_t *out, int samples);
