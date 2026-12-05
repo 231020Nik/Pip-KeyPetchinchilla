@@ -182,6 +182,9 @@ static float face_ms[3]; /* face draw: whole, this core's band, the worker's ban
 static float refr_worst, face_worst; /* the slowest refresh and face draw since the last status line, ms */
 static const char *refr_worst_on = ""; /* the screen it was on */
 static volatile float face_last_worker_us;
+#ifdef FACE_PROFILE
+extern long face_prof[8][2];
+#endif
 
 static esp_err_t qmi_write(uint8_t reg, uint8_t val)
 {
@@ -426,6 +429,15 @@ static void sensors_task(void *arg)
                      have_a ? a[2] : 0, (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
             ESP_LOGI(TAG, "face draw %.1f ms on two cores (bands %.1f / %.1f ms), battery %s %d mV%s%s", face_ms[0], face_ms[1], face_ms[2],
                      shell_battery_text(), bat.mv, bat.usb ? ", USB" : "", pip_eco_on() ? ", eco" : "");
+#ifdef FACE_PROFILE
+            long pc[8], pn[8];
+            for (int k = 0; k < 8; k++) {
+                pc[k] = __atomic_exchange_n(&face_prof[k][0], 0L, __ATOMIC_RELAXED);
+                pn[k] = __atomic_exchange_n(&face_prof[k][1], 0L, __ATOMIC_RELAXED);
+            }
+            ESP_LOGI(TAG, "face profile cycles/calls: clear %ld/%ld skin %ld/%ld blush %ld/%ld eyes %ld/%ld",
+                     pc[4], pn[4], pc[7], pn[7], pc[5], pn[5], pc[6], pn[6]);
+#endif
             ESP_LOGI(TAG, "screen %s: %d frames/s to the panel, render %.1f ms", shell_where(), frames_sent / 5, render_ms);
             frames_sent = 0;
             ESP_LOGI(TAG, "panel: TE wait %.1f ms (in parallel), stream %.0f rows/ms (%.1f MB/s)", te_wait_ms, stream_rows_per_ms, stream_mb_s);
