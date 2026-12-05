@@ -839,6 +839,9 @@ static void audio_tx_task(void *arg)
     esp_err_t err = esp_opus_enc_open(&config, sizeof(config), &encoder);
     if (err != ESP_AUDIO_ERR_OK || !encoder) {
         ESP_LOGE(TAG, "Не удалось открыть Opus encoder: %d", (int)err);
+        audio_started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить голосовой модуль");
+        set_hint("Wi-Fi работает, но Opus-кодировщик не запустился. Можно повторить запуск приложения ИИ.");
         vTaskDelete(nullptr);
         return;
     }
@@ -849,6 +852,9 @@ static void audio_tx_task(void *arg)
         ESP_LOGE(TAG, "Неожиданный размер кадра Opus: in=%d out=%d err=%d",
                  input_bytes, output_bytes, (int)err);
         esp_opus_enc_close(encoder);
+        audio_started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить голосовой модуль");
+        set_hint("Размер аудиокадра не поддерживается. Можно повторить запуск приложения ИИ.");
         vTaskDelete(nullptr);
         return;
     }
