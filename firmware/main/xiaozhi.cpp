@@ -249,10 +249,10 @@ extern "C" void xiaozhi_mic_feed(const int16_t *samples, int count)
     for (int i = 0; i < count; ++i) {
         mic_accumulator[mic_accumulator_count++] = samples[i];
         if (mic_accumulator_count == OPUS_SAMPLES) {
-            memcpy(mic_queue_scratch.samples, mic_accumulator, sizeof(mic_queue_scratch->samples));
+            memcpy(mic_queue_scratch->samples, mic_accumulator, sizeof(mic_queue_scratch->samples));
             if (xQueueSend(mic_queue, mic_queue_scratch, 0) != pdTRUE) {
                 (void)xQueueReceive(mic_queue, mic_stale_scratch, 0);
-                (void)xQueueSend(mic_queue, &mic_queue_scratch, 0);
+                (void)xQueueSend(mic_queue, mic_queue_scratch, 0);
             }
             mic_accumulator_count = 0;
         }
@@ -916,7 +916,7 @@ static void audio_tx_task(void *arg)
 
         esp_audio_enc_in_frame_t in = {
             .buffer = reinterpret_cast<uint8_t *>(mic_tx_scratch->samples),
-            .len = (uint32_t)sizeof(mic_tx_scratch.samples)
+            .len = (uint32_t)sizeof(mic_tx_scratch->samples)
         };
         esp_audio_enc_out_frame_t out = {
             .buffer = encoded.data(),
