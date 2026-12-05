@@ -2344,6 +2344,82 @@ static bool ai_button(int id)
     return false;
 }
 
+/* ================= Wi-Fi setup ================= */
+
+static struct {
+    lv_obj_t *status, *network, *details;
+    lv_timer_t *timer;
+} wifi_ui;
+
+static void wifi_refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    xiaozhi_wifi_info_t wifi;
+    xiaozhi_info_t ai;
+    xiaozhi_wifi_get_info(&wifi);
+    xiaozhi_get_info(&ai);
+
+    char status[96], network[96], details[220];
+    if (!wifi.initialized) {
+        snprintf(status, sizeof(status), "%s", ai.status[0] ? ai.status : "Запускаю Wi-Fi…");
+        snprintf(network, sizeof(network), "Проверяю модуль Wi-Fi");
+        snprintf(details, sizeof(details), "%s", ai.hint);
+    } else if (wifi.configuring) {
+        snprintf(status, sizeof(status), "РЕЖИМ НАСТРОЙКИ WI-FI");
+        snprintf(network, sizeof(network), "Сеть: %s", wifi.ap_ssid[0] ? wifi.ap_ssid : "Pip-Xiaozhi");
+        snprintf(details, sizeof(details),
+                 "На телефоне подключись к этой сети.\nЗатем открой %s\nВыбери домашний Wi-Fi и введи пароль.",
+                 wifi.ap_url[0] ? wifi.ap_url : "http://192.168.4.1");
+    } else if (wifi.connected) {
+        snprintf(status, sizeof(status), "WI-FI ПОДКЛЮЧЁН");
+        snprintf(network, sizeof(network), "Сеть: %s", wifi.ssid[0] ? wifi.ssid : "подключено");
+        snprintf(details, sizeof(details),
+                 "IP: %s\nИИ будет использовать это подключение автоматически.",
+                 wifi.ip[0] ? wifi.ip : "получается…");
+    } else {
+        snprintf(status, sizeof(status), "ПОДКЛЮЧАЮСЬ К WI-FI");
+        snprintf(network, sizeof(network), "Проверяю сохранённую сеть…");
+        snprintf(details, sizeof(details),
+                 "Чтобы выбрать другую сеть,\nнажми кнопку настройки ниже.");
+    }
+
+    if (wifi_ui.status) lv_label_set_text(wifi_ui.status, status);
+    if (wifi_ui.network) lv_label_set_text(wifi_ui.network, network);
+    if (wifi_ui.details) lv_label_set_text(wifi_ui.details, details);
+}
+
+static void wifi_setup_button(lv_event_t *event)
+{
+    (void)event;
+    xiaozhi_wifi_request_config();
+    wifi_refresh(NULL);
+}
+
+static void wifi_open(lv_obj_t *scr)
+{
+    xiaozhi_start();
+    th_header(scr, "пип-01 // wi-fi", 48);
+    wifi_ui.status = th_text_at(scr, th->body, th->accent, "Запускаю Wi-Fi…", -1, 112);
+    wifi_ui.network = th_text_at(scr, th->small, th->text, "", -1, 174);
+    wifi_ui.details = th_text_at(scr, th->small, th->dim, "", -1, 238);
+    lv_obj_set_width(wifi_ui.network, SCR - 56);
+    lv_obj_set_width(wifi_ui.details, SCR - 56);
+    lv_label_set_long_mode(wifi_ui.network, LV_LABEL_LONG_WRAP);
+    lv_label_set_long_mode(wifi_ui.details, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(wifi_ui.network, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(wifi_ui.details, LV_TEXT_ALIGN_CENTER, 0);
+    th_button_at(scr, 84, 346, 298, "НАСТРОИТЬ / СМЕНИТЬ WI-FI", true, wifi_setup_button);
+    th_footer(scr, "настройка откроется на телефоне", 420);
+    wifi_refresh(NULL);
+    wifi_ui.timer = lv_timer_create(wifi_refresh, 500, NULL);
+}
+
+static void wifi_close(void)
+{
+    if (wifi_ui.timer) lv_timer_delete(wifi_ui.timer);
+    memset(&wifi_ui, 0, sizeof(wifi_ui));
+}
+
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
 const app_t apps[] = {
@@ -2359,6 +2435,7 @@ const app_t apps[] = {
     {.id = "camera", .name = "Камера", .icon = ICON_CAMERA, .color = 0x30D158, .open = phone_camera_open, .close = phone_camera_close,
      .button = phone_camera_button, .awake = true},
     {.id = "bt", .name = "Bluetooth", .icon = ICON_BT, .color = 0x0A84FF, .open = phone_bt_open, .close = phone_bt_close},
+    {.id = "wifi", .name = "Wi-Fi", .icon = ICON_WIFI, .color = 0x0A84FF, .open = wifi_open, .close = wifi_close, .awake = true},
     {.id = "ai", .name = "ИИ", .icon = ICON_BT, .color = 0x8E44AD, .open = ai_open, .close = ai_close, .button = ai_button, .awake = true},
     {.id = "remote", .name = "Пульт", .icon = ICON_REMOTE, .color = 0x5E5CE6, .open = phone_remote_open, .close = phone_remote_close,
      .button = phone_remote_button,
