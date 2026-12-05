@@ -8,7 +8,10 @@
 #include "esp_cpu.h"
 long face_prof[8][2]; /* + 4 clear, 5 blush, 6 eye rows total */
 #define PS uint32_t c0_ = esp_cpu_get_cycle_count();
-#define PE(k) (face_prof[k][0] += esp_cpu_get_cycle_count() - c0_, face_prof[k][1]++)
+#define PE(k) do { \
+    __atomic_fetch_add(&face_prof[k][0], (long)(esp_cpu_get_cycle_count() - c0_), __ATOMIC_RELAXED); \
+    __atomic_fetch_add(&face_prof[k][1], 1L, __ATOMIC_RELAXED); \
+} while (0)
 #else
 #define PS
 #define PE(k) ((void)0)
