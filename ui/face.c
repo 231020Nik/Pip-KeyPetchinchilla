@@ -538,6 +538,11 @@ static void chin_px(uint16_t *buf, int w, int x, int y, uint16_t color,
 {
     if (a <= 0 || x < x0 || x > x1 || y < 0 || x >= w) return;
     int i = y * w + x;
+    /* Opaque fur pixels do not need alpha blending. Keep the antialiased edge path below. */
+    if (a >= 1.0f) {
+        buf[i] = chin_swapped ? (uint16_t)(color << 8 | color >> 8) : color;
+        return;
+    }
     uint16_t dst = chin_swapped ? (uint16_t)(buf[i] << 8 | buf[i] >> 8) : buf[i];
     uint16_t out = pixel(color, color, 1.0f, 0.0f, clamp01(a), dst, x, y);
     buf[i] = chin_swapped ? (uint16_t)(out << 8 | out >> 8) : out;
