@@ -183,6 +183,13 @@ static float glyph(int icon, float x, float y)
         for (int i = 0; i < 5; i++) d = fminf(d, segment(x, y, p[i][0] * 1.1f, p[i][1] * 1.1f, p[i + 1][0] * 1.1f, p[i + 1][1] * 1.1f, 4.5f));
         return d;
     }
+    case ICON_WIFI: { /* three radio arcs and the signal dot */
+        float outer = fmaxf(fabsf(hypotf(x, y - 17) - 46) - 4.5f, y - 17);
+        float middle = fmaxf(fabsf(hypotf(x, y - 17) - 30) - 4.5f, y - 17);
+        float inner = fmaxf(fabsf(hypotf(x, y - 17) - 14) - 4.5f, y - 17);
+        float dot = circle(x, y, 0, 34, 5.5f);
+        return fminf(dot, fminf(outer, fminf(middle, inner)));
+    }
     case ICON_NOISE: { /* a sound wave as five level bars */
         static const float hs[5] = {10, 22, 34, 24, 14};
         float d = 1e9f;
