@@ -77,12 +77,41 @@ static int decoder_sample_rate = 0;
 static int decoder_frame_duration = 0;
 static std::string ws_rx;
 static uint8_t ws_rx_opcode = 0;
-static int16_t mic_accumulator[OPUS_SAMPLES];
-static MicFrame mic_queue_scratch;
-static MicFrame mic_tx_scratch;
-static MicFrame mic_stale_scratch;
-static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
-static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
+/* Audio work buffers are allocated from PSRAM only when the AI app is opened.
+   Keeping them as global arrays consumed ~23 KB of scarce internal RAM at every boot. */
+static int16_t *mic_accumulator = nullptr;
+static MicFrame *mic_queue_scratch = nullptr;
+static MicFrame *mic_tx_scratch = nullptr;
+static MicFrame *mic_stale_scratch = nullptr;
+static int16_t *decoder_pcm_scratch = nullptr;
+static int16_t *speaker_rate_scratch = nullptr;
+
+static void free_audio_scratch(void)
+{
+    heap_caps_free(mic_accumulator); mic_accumulator = nullptr;
+    heap_caps_free(mic_queue_scratch); mic_queue_scratch = nullptr;
+    heap_caps_free(mic_tx_scratch); mic_tx_scratch = nullptr;
+    heap_caps_free(mic_stale_scratch); mic_stale_scratch = nullptr;
+    heap_caps_free(decoder_pcm_scratch); decoder_pcm_scratch = nullptr;
+    heap_caps_free(speaker_rate_scratch); speaker_rate_scratch = nullptr;
+}
+
+static bool alloc_audio_scratch(void)
+{
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    mic_accumulator = static_cast<int16_t *>(heap_caps_malloc(sizeof(int16_t) * OPUS_SAMPLES, caps));
+    mic_queue_scratch = static_cast<MicFrame *>(heap_caps_malloc(sizeof(MicFrame), caps));
+    mic_tx_scratch = static_cast<MicFrame *>(heap_caps_malloc(sizeof(MicFrame), caps));
+    mic_stale_scratch = static_cast<MicFrame *>(heap_caps_malloc(sizeof(MicFrame), caps));
+    decoder_pcm_scratch = static_cast<int16_t *>(heap_caps_malloc(sizeof(int16_t) * (48000 * 120 / 1000), caps));
+    speaker_rate_scratch = static_cast<int16_t *>(heap_caps_malloc(sizeof(int16_t) * (INPUT_RATE * 120 / 1000), caps));
+    if (!mic_accumulator || !mic_queue_scratch || !mic_tx_scratch || !mic_stale_scratch ||
+        !decoder_pcm_scratch || !speaker_rate_scratch) {
+        free_audio_scratch();
+        return false;
+    }
+    return true;
+}
 static int mic_accumulator_count = 0;
 static std::atomic<bool> started{false};
 static std::atomic<bool> audio_started{false};
@@ -220,9 +249,9 @@ extern "C" void xiaozhi_mic_feed(const int16_t *samples, int count)
     for (int i = 0; i < count; ++i) {
         mic_accumulator[mic_accumulator_count++] = samples[i];
         if (mic_accumulator_count == OPUS_SAMPLES) {
-            memcpy(mic_queue_scratch.samples, mic_accumulator, sizeof(mic_queue_scratch.samples));
-            if (xQueueSend(mic_queue, &mic_queue_scratch, 0) != pdTRUE) {
-                (void)xQueueReceive(mic_queue, &mic_stale_scratch, 0);
+            memcpy(mic_queue_scratch.samples, mic_accumulator, sizeof(mic_queue_scratch->samples));
+            if (xQueueSend(mic_queue, mic_queue_scratch, 0) != pdTRUE) {
+                (void)xQueueReceive(mic_queue, mic_stale_scratch, 0);
                 (void)xQueueSend(mic_queue, &mic_queue_scratch, 0);
             }
             mic_accumulator_count = 0;
@@ -689,7 +718,7 @@ static void decode_audio_payload(const uint8_t *payload, size_t length)
     };
     esp_audio_dec_out_frame_t out = {
         .buffer = reinterpret_cast<uint8_t *>(decoder_pcm_scratch),
-        .len = sizeof(decoder_pcm_scratch),
+        .len = sizeof(int16_t) * (48000 * 120 / 1000),
         .needed_size = 0,
         .decoded_size = 0
     };
@@ -882,11 +911,11 @@ static void audio_tx_task(void *arg)
     std::vector<uint8_t> packet;
     packet.reserve((size_t)std::max(output_bytes, 2048) + 16);
     for (;;) {
-        if (xQueueReceive(mic_queue, &mic_tx_scratch, pdMS_TO_TICKS(500)) != pdTRUE) continue;
+        if (xQueueReceive(mic_queue, mic_tx_scratch, pdMS_TO_TICKS(500)) != pdTRUE) continue;
         if (!listening.load() || !ws_connected.load()) continue;
 
         esp_audio_enc_in_frame_t in = {
-            .buffer = reinterpret_cast<uint8_t *>(mic_tx_scratch.samples),
+            .buffer = reinterpret_cast<uint8_t *>(mic_tx_scratch->samples),
             .len = (uint32_t)sizeof(mic_tx_scratch.samples)
         };
         esp_audio_enc_out_frame_t out = {
@@ -1220,6 +1249,13 @@ extern "C" bool xiaozhi_audio_start(void)
     bool expected = false;
     if (!audio_started.compare_exchange_strong(expected, true)) return true;
 
+    if (!alloc_audio_scratch()) {
+        audio_started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не хватило PSRAM для голосового модуля");
+        set_hint("Для аудиобуферов XiaoZhi не хватило внешней памяти. Перезапусти Pip и попробуй снова.");
+        return false;
+    }
+
     if (!mic_queue) mic_queue = xQueueCreate(3, sizeof(MicFrame));
     if (!speaker_queue) speaker_queue = xQueueCreate(6, sizeof(PcmFrame));
     if (!mic_queue || !speaker_queue) {
@@ -1227,6 +1263,7 @@ extern "C" bool xiaozhi_audio_start(void)
         if (speaker_queue) vQueueDelete(speaker_queue);
         mic_queue = nullptr;
         speaker_queue = nullptr;
+        free_audio_scratch();
         audio_started.store(false);
         set_state(XIAOZHI_STATE_ERROR, "Не хватило памяти для голосового модуля");
         set_hint("Wi-Fi работает, но для голосового модуля не хватило памяти.");
@@ -1241,6 +1278,7 @@ extern "C" bool xiaozhi_audio_start(void)
         vQueueDelete(speaker_queue);
         mic_queue = nullptr;
         speaker_queue = nullptr;
+        free_audio_scratch();
         audio_started.store(false);
         set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить голосовой модуль");
         set_hint("Wi-Fi работает. Недостаточно памяти для Opus-кодировщика.");
