@@ -85,6 +85,7 @@ static int16_t decoder_pcm_scratch[48000 * 120 / 1000];
 static int16_t speaker_rate_scratch[INPUT_RATE * 120 / 1000];
 static int mic_accumulator_count = 0;
 static std::atomic<bool> started{false};
+static std::atomic<bool> audio_started{false};
 static std::atomic<bool> wifi_setup_requested{false};
 /* Accessed only by the XiaoZhi network task. */
 static bool wifi_station_started = false;
@@ -1096,22 +1097,8 @@ static void xiaozhi_init_task(void *arg)
 {
     (void)arg;
 
-    // Allocate queues and bring up networking on a dedicated task, never on ESP-IDF's
-    // small app_main stack or while LVGL is holding its UI mutex.
-    mic_queue = xQueueCreate(3, sizeof(MicFrame));
-    speaker_queue = xQueueCreate(6, sizeof(PcmFrame));
-    if (!mic_queue || !speaker_queue) {
-        if (mic_queue) vQueueDelete(mic_queue);
-        if (speaker_queue) vQueueDelete(speaker_queue);
-        mic_queue = nullptr;
-        speaker_queue = nullptr;
-        set_state(XIAOZHI_STATE_ERROR, "Не хватило памяти для аудиоочередей");
-        set_hint("Пип продолжит работать без ИИ. Закрой и снова открой приложение ИИ.");
-        started.store(false);
-        vTaskDelete(nullptr);
-        return;
-    }
-
+    // Wi-Fi provisioning must work without reserving the voice queues and Opus encoder.
+    // Audio resources are created only when the user opens the AI app.
     set_state(XIAOZHI_STATE_WIFI, "Настраиваю Wi-Fi…");
     WifiManagerConfig config;
     config.ssid_prefix = "Pip-Xiaozhi";
@@ -1160,18 +1147,17 @@ static void xiaozhi_init_task(void *arg)
     }
 
     TaskHandle_t network_task = nullptr;
-    TaskHandle_t encoder_task = nullptr;
     BaseType_t network_ok = xTaskCreatePinnedToCore(
         xiaozhi_task, "xiaozhi", 8192, nullptr, 3, &network_task, 0);
-    BaseType_t encoder_ok = xTaskCreatePinnedToCore(
-        audio_tx_task, "xiaozhi_audio_tx", 6144, nullptr, 2, &encoder_task, 1);
-    if (network_ok != pdPASS || encoder_ok != pdPASS) {
-        if (network_task) vTaskDelete(network_task);
-        if (encoder_task) vTaskDelete(encoder_task);
-        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить задачи ИИ");
-        set_hint("Недостаточно свободной памяти. Перезапусти приложение.");
+    if (network_ok != pdPASS) {
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить Wi-Fi");
+        set_hint("Не хватило памяти для сетевой задачи. Перезапусти Pip и попробуй снова.");
+        started.store(false);
+        vTaskDelete(nullptr);
+        return;
     }
 
+    ESP_LOGI(TAG, "Wi-Fi and XiaoZhi network task started; audio is lazy-loaded");
     vTaskDelete(nullptr);
 }
 
@@ -1182,10 +1168,54 @@ extern "C" void xiaozhi_start(void)
 
     set_state(XIAOZHI_STATE_STARTING, "Запускаю XiaoZhi…");
     BaseType_t ok = xTaskCreatePinnedToCore(
-        xiaozhi_init_task, "xiaozhi_init", 6144, nullptr, 3, nullptr, 0);
+        xiaozhi_init_task, "xiaozhi_init", 4096, nullptr, 3, nullptr, 0);
     if (ok != pdPASS) {
         started.store(false);
-        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить ИИ");
-        set_hint("Пип продолжит работать. Освободи память и открой приложение снова.");
+        size_t free_internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t largest_internal = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        ESP_LOGE(TAG, "Не удалось создать задачу инициализации: free internal=%u, largest block=%u",
+                 (unsigned)free_internal, (unsigned)largest_internal);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить Wi-Fi");
+        set_hint("Недостаточно внутренней памяти для запуска Wi-Fi. Перезапусти Pip и попробуй снова.");
     }
+}
+
+extern "C" bool xiaozhi_audio_start(void)
+{
+    if (audio_started.load()) return true;
+    if (!started.load()) xiaozhi_start();
+    if (!started.load()) return false;
+
+    bool expected = false;
+    if (!audio_started.compare_exchange_strong(expected, true)) return true;
+
+    if (!mic_queue) mic_queue = xQueueCreate(3, sizeof(MicFrame));
+    if (!speaker_queue) speaker_queue = xQueueCreate(6, sizeof(PcmFrame));
+    if (!mic_queue || !speaker_queue) {
+        if (mic_queue) vQueueDelete(mic_queue);
+        if (speaker_queue) vQueueDelete(speaker_queue);
+        mic_queue = nullptr;
+        speaker_queue = nullptr;
+        audio_started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не хватило памяти для голосового модуля");
+        set_hint("Wi-Fi работает, но для голосового модуля не хватило памяти.");
+        return false;
+    }
+
+    TaskHandle_t encoder_task = nullptr;
+    BaseType_t ok = xTaskCreatePinnedToCore(
+        audio_tx_task, "xiaozhi_audio_tx", 6144, nullptr, 2, &encoder_task, 1);
+    if (ok != pdPASS) {
+        vQueueDelete(mic_queue);
+        vQueueDelete(speaker_queue);
+        mic_queue = nullptr;
+        speaker_queue = nullptr;
+        audio_started.store(false);
+        set_state(XIAOZHI_STATE_ERROR, "Не удалось запустить голосовой модуль");
+        set_hint("Wi-Fi работает. Недостаточно памяти для Opus-кодировщика.");
+        return false;
+    }
+
+    ESP_LOGI(TAG, "XiaoZhi voice encoder task started");
+    return true;
 }
